@@ -14,6 +14,16 @@ import type { TopoEdge, TopoNode, Topology } from "../model/types";
 export interface LayoutOptions {
   /** Horizontal gap between node centers within a band. */
   columnGap?: number;
+  /**
+   * Horizontal gap between device centers specifically.
+   *
+   * Wider than the rest, for two reasons that only apply to this band: device
+   * boxes are the largest node, and the link between two of them carries a
+   * label along it. At the shared gap a 168px box left 22px of clear space,
+   * which is not enough to read "1 route (inferred)" in, so the tool's whole
+   * point rendered as an unreadable stub.
+   */
+  deviceGap?: number;
   /** Left and right padding inside the canvas. */
   padding?: number;
 }
@@ -53,6 +63,7 @@ function neighborsOf(id: string, edges: TopoEdge[]): string[] {
 
 export function arrange(topology: Topology, opts: LayoutOptions = {}): LayoutResult {
   const columnGap = opts.columnGap ?? 190;
+  const deviceGap = opts.deviceGap ?? 300;
   const padding = opts.padding ?? 90;
 
   const bands = new Map<Band, TopoNode[]>();
@@ -63,17 +74,24 @@ export function arrange(topology: Topology, opts: LayoutOptions = {}): LayoutRes
     else bands.set(b, [n]);
   }
 
+  const devices = bands.get("device") ?? [];
   const widest = Math.max(1, ...[...bands.values()].map((l) => l.length));
-  const width = Math.max(880, padding * 2 + (widest - 1) * columnGap);
+  // The device band spreads on its own gap, so it can be the constraint on
+  // canvas width even when another band holds more nodes.
+  const width = Math.max(
+    880,
+    padding * 2 + (widest - 1) * columnGap,
+    padding * 2 + (devices.length - 1) * deviceGap,
+  );
 
   const placed = new Map<string, number>();
 
-  const spread = (list: TopoNode[]): void => {
+  const spread = (list: TopoNode[], gap: number): void => {
     const n = list.length;
-    const span = (n - 1) * columnGap;
+    const span = (n - 1) * gap;
     const start = (width - span) / 2;
     list.forEach((node, i) => {
-      const x = n === 1 ? width / 2 : start + i * columnGap;
+      const x = n === 1 ? width / 2 : start + i * gap;
       node.position = { x, y: BAND_Y[bandOf(node)] };
       placed.set(node.id, x);
     });
@@ -81,8 +99,7 @@ export function arrange(topology: Topology, opts: LayoutOptions = {}): LayoutRes
 
   // Devices anchor everything else, so they go first, evenly spread and in
   // the order they were pasted (stable, and matches the input list).
-  const devices = bands.get("device") ?? [];
-  spread(devices);
+  spread(devices, deviceGap);
 
   /**
    * Order a band by the mean x of its already-placed neighbors. Nodes with
@@ -106,7 +123,7 @@ export function arrange(topology: Topology, opts: LayoutOptions = {}): LayoutRes
   for (const band of ["gateway", "network", "farNetwork"] as const) {
     const list = bands.get(band);
     if (!list || list.length === 0) continue;
-    spread(orderByParents(list));
+    spread(orderByParents(list), columnGap);
   }
 
   return { nodes: topology.nodes, width, height: CANVAS_HEIGHT };

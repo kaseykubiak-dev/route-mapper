@@ -203,7 +203,7 @@ export function buildTopology(devices: Device[]): Topology {
     }
   }
 
-  // Collapse device-to-device links: one edge per ordered pair, counted.
+  // Collapse device-to-device links: one edge per *unordered* pair, counted.
   const deviceLinks = new Map<string, TopoEdge>();
   const unresolved = new Set<string>();
 
@@ -211,6 +211,11 @@ export function buildTopology(devices: Device[]): Topology {
    * Merge a device-to-device link. A next-hop link always replaces a
    * destination link between the same pair: once there is hard evidence of
    * adjacency, the inferred claim should not keep the weaker styling.
+   *
+   * Keyed on the unordered pair, because adjacency is symmetric: A routing to
+   * B and B routing to A are two pieces of evidence for one link, not two
+   * links. They also lay out on identical coordinates, so drawing both stacked
+   * their labels on the same point and hid the styling of both.
    */
   const addDeviceLink = (
     from: string,
@@ -219,10 +224,12 @@ export function buildTopology(devices: Device[]): Topology {
     kind: "next-hop" | "destination",
     basis?: string,
   ) => {
-    const key = `${from}->${to}`;
+    const key = from < to ? `${from}|${to}` : `${to}|${from}`;
     const existing = deviceLinks.get(key);
     if (existing) {
       existing.routeCount += 1;
+      // Evidence from the far end of a link already seen from this one.
+      if (existing.from !== from) existing.bidirectional = true;
       if (kind === "next-hop" && existing.linkKind === "destination") {
         existing.linkKind = "next-hop";
         existing.basis = undefined;
@@ -234,7 +241,7 @@ export function buildTopology(devices: Device[]): Topology {
       return;
     }
     deviceLinks.set(key, {
-      id: `link:${key}`,
+      id: `link:${from}->${to}`,
       from,
       to,
       protocol: r.protocol,
@@ -263,15 +270,30 @@ export function buildTopology(devices: Device[]): Topology {
     return id;
   };
 
-  const addEdge = (
-    from: string,
-    to: string,
-    r: RouteEntry,
-    protocol: Protocol,
-    deviceLink: boolean,
-  ) => {
-    edges.push({
-      id: `${from}->${to}:${r.prefix}:${edges.length}`,
+  /**
+   * One edge per node pair, not one per route.
+   *
+   * Device-to-device links have always collapsed this way; everything else was
+   * pushing an edge per route, which is invisible until it isn't: a device
+   * with twenty routes via the same unmatched next hop drew twenty identical
+   * lines stacked exactly on top of each other, each stamping its own label on
+   * the same midpoint. Same treatment for both kinds keeps the count honest
+   * and the labels legible.
+   */
+  const plainEdges = new Map<string, TopoEdge>();
+
+  const addEdge = (from: string, to: string, r: RouteEntry, protocol: Protocol) => {
+    const key = `${from}->${to}`;
+    const existing = plainEdges.get(key);
+    if (existing) {
+      existing.routeCount += 1;
+      if (existing.protocol !== protocol) existing.mixed = true;
+      // Do not let a later route with no interface erase one already known.
+      if (!existing.iface && r.iface) existing.iface = r.iface;
+      return;
+    }
+    plainEdges.set(key, {
+      id: `edge:${key}`,
       from,
       to,
       protocol,
@@ -279,7 +301,7 @@ export function buildTopology(devices: Device[]): Topology {
       iface: r.iface,
       prefix: r.prefix,
       routeCount: 1,
-      deviceLink,
+      deviceLink: false,
     });
   };
 
@@ -293,7 +315,7 @@ export function buildTopology(devices: Device[]): Topology {
 
       if (r.protocol === "connected") {
         const netId = addNetworkNode(r.prefix, 1);
-        addEdge(d.id, netId, r, "connected", false);
+        addEdge(d.id, netId, r, "connected");
         continue;
       }
 
@@ -302,7 +324,7 @@ export function buildTopology(devices: Device[]): Topology {
         // A route out an interface with no gateway (Null0, or an unnumbered
         // link). Draw the destination hanging off this device so it is not lost.
         const netId = addNetworkNode(isDefault(cidr) ? "0.0.0.0/0" : r.prefix, 1);
-        addEdge(d.id, netId, r, r.protocol, false);
+        addEdge(d.id, netId, r, r.protocol);
         continue;
       }
 
@@ -318,7 +340,7 @@ export function buildTopology(devices: Device[]): Topology {
         // device that advertises it, or the map would quietly omit it.
         if (!connectedSomewhere.has(r.prefix) && !isDefault(cidr)) {
           const netId = addNetworkNode(r.prefix, 2);
-          addEdge(viaDevice, netId, r, r.protocol, false);
+          addEdge(viaDevice, netId, r, r.protocol);
         }
         continue;
       }
@@ -352,7 +374,7 @@ export function buildTopology(devices: Device[]): Topology {
         });
         unresolved.add(r.nextHop);
       }
-      addEdge(d.id, gwId, r, r.protocol, false);
+      addEdge(d.id, gwId, r, r.protocol);
 
       if (isDefault(cidr)) {
         if (!nodes.has(DEFAULT_NODE)) {
@@ -365,14 +387,17 @@ export function buildTopology(devices: Device[]): Topology {
             position: { x: 0, y: 0 },
           });
         }
-        addEdge(gwId, DEFAULT_NODE, r, r.protocol, false);
+        addEdge(gwId, DEFAULT_NODE, r, r.protocol);
       } else if (!connectedSomewhere.has(r.prefix)) {
         const netId = addNetworkNode(r.prefix, 2);
-        addEdge(gwId, netId, r, r.protocol, false);
+        addEdge(gwId, netId, r, r.protocol);
       }
     }
   }
 
+  // Plain edges first, then device links, so the accent-colored links between
+  // devices paint over the gray ones rather than under them.
+  for (const e of plainEdges.values()) edges.push(e);
   for (const e of deviceLinks.values()) edges.push(e);
 
   const inferred = [...deviceLinks.values()].filter((e) => e.linkKind === "destination");

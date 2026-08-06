@@ -99,13 +99,31 @@ export interface TopoEdge {
   /** Prefix this edge carries, for hover detail. */
   prefix: string;
   /**
-   * How many routes this edge stands for. Device-to-device links collapse
-   * every route learned across them into one line, so the map stays readable;
-   * this keeps the real number visible on hover.
+   * How many routes this edge stands for. Every edge collapses the routes
+   * between its two endpoints into one line, so the map stays readable; this
+   * keeps the real number visible on hover.
    */
   routeCount: number;
+  /**
+   * True when the collapsed routes did not all share one protocol.
+   *
+   * The line pattern encodes protocol, so an edge standing for both BGP and
+   * static routes cannot honestly wear either pattern. It gets the neutral one
+   * and says so on hover.
+   */
+  mixed?: boolean;
   /** True when both endpoints are device nodes (a correlated neighbor link). */
   deviceLink: boolean;
+  /**
+   * True when a device link was evidenced from both ends.
+   *
+   * Adjacency is a property of the pair, not a direction, so both ends'
+   * evidence collapses into one edge drawn with an arrowhead at each end.
+   * Keeping them separate put two lines on identical coordinates with their
+   * labels stacked exactly on top of each other, which made the one thing the
+   * map exists to show the one thing you could not read.
+   */
+  bidirectional?: boolean;
   /**
    * How a device-to-device link was established.
    *
